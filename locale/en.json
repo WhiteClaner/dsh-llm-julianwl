@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "JulianWL AI (聚联AI)",
+    "description": "Connects chat.julianwl.com (聚联AI) models to DeepSeek Harness as a local agent provider. First use shows a login dialog; credentials are stored as a DSH credential record and the dialog stays hidden while connected, reappearing only if authentication fails or the account cannot connect; switch accounts in Settings → JulianWL Account. Search-capable models are listed only as their web-search variant, advanced models (advanced quota) are labeled 高级, unusable models (deepseek-v3.1, sora_image) are filtered out, deep thinking is a simple on/off switch, and the working image model (GPT-image-2) appears as a（生图）model streaming image markdown. A bottom status bar shows advanced-model balance, image-model balance and today's check-in state; the plugin automatically checks in once per day per the site rules and refreshes balances after model calls. It also repairs malformed tool-call JSON, writes desktop file requests to the real desktop, retries content-filter 400 errors without search content, injects concise web-search summaries, and passes through subagent tools. Requests go to chat.julianwl.com with your account and consume its quota; messages, tool schemas and tool-result excerpts leave this machine. Disable the plugin to stop using it."
+  }
+}
