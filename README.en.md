@@ -12,12 +12,17 @@ A community plugin that adds **JulianWL (chat.julianwl.com)** chat and image-gen
 - **Web-search-only variants**: models that support the site's web search are listed only as their search variant (id suffix `@search`); legacy saved base ids still resolve and enable search automatically.
 - **Advanced model labels**: advanced-quota models are marked `高级 / 高级模型` with their per-call quota cost.
 - **Two-state deep thinking**: the picker exposes only `关闭` (`off`) and `开启` (`on`), mapped to the site's `usingDeepThinking` switch.
-- **Unusable model filtering**: models whose upstream channel/model is unavailable are removed from the list.
+- **Unusable model filtering**: models whose upstream channel/model is unavailable are removed from the list (e.g. `sora_image`, `deepseek-v3.1`, and `grok-4` whose upstream token currently fails).
 - **Image generation**: working site image models (currently `gpt-image-2`) are listed as `（生图）` models and stream image Markdown into the conversation.
-- **First-use login UI**: credentials are stored as a DSH credential record; the dialog stays hidden while connected and returns when authentication fails or the account cannot connect. Switch accounts in **Settings → 聚联AI Account**.
+- **First-use login UI**: credentials are stored as a DSH credential record and reloaded automatically after a DSH restart, so you do not need to sign in again on every start. The dialog stays hidden while connected and returns only when authentication actually fails or the account cannot connect. Switch accounts in **Settings → 聚联AI Account**.
 - **Bottom status bar**: shows advanced-model balance, image-model balance, online state, today's check-in state, and a manual refresh button.
 - **Daily auto check-in**: checks in once per day by Asia/Shanghai date, then refreshes balances; `userBalance` returned by model calls updates the status bar as well.
-- **Tool calling & local files**: translates Harness tools to the site's text `<tool_call>` protocol, repairs malformed tool-call JSON, and materializes complete HTML/SVG code replies to the real Windows desktop when the model fails to call tools.
+- **Tool calling & local files**: translates Harness tools to the site's text `<tool_call>` protocol, repairs malformed tool-call JSON, and materializes complete HTML/SVG code replies to the real Windows desktop when the model fails to call tools. Long code/HTML replies stay buffered past the prose-flush threshold so materialization still works. After a real tool result, legitimate "file created / saved" confirmations are accepted as the final answer instead of being mistaken for refusals.
+- **Unified reasoning/tool stream parsing**: some models (e.g. `grok-4.1`) emit `<think>...</think>` reasoning inline in the content stream; the adapter splits those blocks into DSH reasoning instead of showing them in the final answer. Protocol tags written inside a tool-call JSON payload (for example when the model edits this plugin's own source or docs) stay literal content, and tool-tag text inside a think block is never executed.
+- **Real attachment paths**: uploaded PDF/file/image attachments are resolved to their real local DSH storage paths and included in the prompt, so models can inspect them directly with `pwsh` / `read` / `describe_image` / `capability_request` instead of asking the user for the path or permission. For focused attachment requests the adapter can deterministically emit a `pwsh` + `pypdf` extraction call for PDFs (full text plus heading outline saved under `%TEMP%`) or `describe_image` for images (or enable `pdf-image` first when the tool is not yet present), and it nudges models up to three times if they claim they cannot read local files.
+- **Shell path/escape repair**: model-generated `pwsh`/`bash` commands whose JSON escaping turned Windows path segments like `\f` or `\v` into control characters, or turned `\n` inside `python -c` single-quoted strings into raw newlines, are repaired before execution. The prompt also tells models to retry with simpler quoting or another tool instead of claiming they lack file/shell tools.
+- **Sandbox argument tolerance**: some models (notably gpt-4o) attach DSH's `justification` escalation field to ordinary write/edit/pwsh calls without `sandbox_permissions`, which DSH rejects with `invalid escalation: justification is only valid together with sandbox_permissions`. The adapter strips incomplete escalation fields before forwarding the call, so normal file/terminal operations run under the session's current sandbox mode; valid paired escalation requests are preserved.
+- **Long-prompt budget protection**: anchor prompt budgeting always preserves the latest real user request first; DSH context notices (`runtime-context`, `skill-catalog`, `time-context`, etc.) are length-capped and treated as optional, so they cannot crowd out the user prompt near the site's request-size limit.
 - **Content-filter resilience**: uses a short, safe helper summary for site web search and automatically retries without search content if the site still returns HTTP 400.
 - **Subagent tools**: passes through `subagent`, `subagent_fork`, `workflow`, and related tools; children inherit the selected model route and thinking switch.
 
@@ -43,7 +48,7 @@ A community plugin that adds **JulianWL (chat.julianwl.com)** chat and image-gen
 
 ### From npm (after publishing)
 
-Replace the placeholder repository URLs in `package.json` with your GitHub URLs, publish under `dsh-llm-julianwl`, then install by package name.
+Once published to npm, install by package name `dsh-llm-julianwl`. If you maintain this plugin in your own repository, update the `homepage` / `repository` / `bugs` URLs in `package.json` first.
 
 ## First use and account
 

@@ -61,6 +61,7 @@ const requiredFiles = [
   'lib/http.js',
   'lib/prompt.js',
   'lib/parser.js',
+  'lib/toolargs.js',
   'locale/en.json',
   'locale/zh.json',
 ]
@@ -119,7 +120,8 @@ const jsFiles = [
 ]
 for (const file of jsFiles) {
   const result = spawnSync(process.execPath, ['--check', join(root, file)], { encoding: 'utf8' })
-  if (result.status !== 0) fail(`syntax error in ${file}:\n${result.stderr || result.stdout}`)
+  if (result.error) fail(`syntax check could not run for ${file}: ${result.error.message}`)
+  else if (result.status !== 0) fail(`syntax error in ${file}:\n${result.stderr || result.stdout}`)
 }
 
 // The repository must not contain obvious local-only markers.
