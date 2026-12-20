@@ -38,6 +38,9 @@ window.__ModuleLoader__.load({
         checkedIn: '已签到',
         notCheckedIn: '未签到',
         lastUpdated: '上次更新',
+        colon: '：',
+        loading: '加载中…',
+        requestTimeout: '请求超时，请稍后重试',
         note: '每天会根据网站规则自动签到一次；模型调用后余额也会自动更新。',
       },
       en: {
@@ -73,6 +76,9 @@ window.__ModuleLoader__.load({
         checkedIn: 'Checked in',
         notCheckedIn: 'Not checked in',
         lastUpdated: 'Last updated',
+        colon: ': ',
+        loading: 'Loading…',
+        requestTimeout: 'The request timed out. Please try again.',
         note: 'Automatically checks in once per day according to the site rules; balances also update after model calls.',
       },
     }
@@ -190,41 +196,73 @@ window.__ModuleLoader__.load({
       )
       return ctx.locale.bind(NS)
     }
-    function useHostState() {
-      const [state, setState] = React.useState(null)
-      React.useEffect(() => {
-        let alive = true
-        const load = async () => {
+    /**
+     * One shared snapshot of /api/llm-julianwl/state for every component. Each
+     * component used to run its own 15-second poller (three requests per tick,
+     * and the login overlay kept polling while hidden); the poll now runs only
+     * while at least one component is mounted.
+     */
+    function createHostStateStore() {
+      let snapshot = null
+      const listeners = new Set()
+      let timer = null
+      let inFlight = null
+      const emit = () => { for (const listener of [...listeners]) listener() }
+      const set = (value) => {
+        if (value === snapshot) return
+        snapshot = value
+        emit()
+      }
+      const onRefresh = () => { void load() }
+      const load = async () => {
+        if (inFlight) return inFlight
+        inFlight = (async () => {
           try {
-            const value = await fetchJson('state', { signal: AbortSignal.timeout(10000) })
-            if (alive) setState(value)
+            set(await fetchJson('state', { signal: AbortSignal.timeout(10000) }))
           } catch (error) {
-            if (alive) setState(previous => ({ ...(previous || {}), offline: true, error: String(error?.message || error) }))
+            set({ ...(snapshot || {}), offline: true, error: String(error?.message || error) })
+          } finally {
+            inFlight = null
+          }
+        })()
+        return inFlight
+      }
+      const subscribe = (listener) => {
+        listeners.add(listener)
+        if (listeners.size === 1) {
+          void load()
+          timer = setInterval(() => { void load() }, 15000)
+          window.addEventListener('julianwl-state-refresh', onRefresh)
+        }
+        return () => {
+          listeners.delete(listener)
+          if (listeners.size === 0) {
+            clearInterval(timer)
+            timer = null
+            window.removeEventListener('julianwl-state-refresh', onRefresh)
           }
         }
-        load()
-        const timer = setInterval(load, 15000)
-        const onRefresh = () => { void load() }
-        window.addEventListener('julianwl-state-refresh', onRefresh)
-        return () => {
-          alive = false
-          clearInterval(timer)
-          window.removeEventListener('julianwl-state-refresh', onRefresh)
-        }
-      }, [])
-      return [state, setState]
+      }
+      return { subscribe, getSnapshot: () => snapshot, set }
     }
 
-    function LoginOverlay(ctx) {
+    function useHostState(store) {
+      const snapshot = React.useSyncExternalStore(store.subscribe, store.getSnapshot)
+      return [snapshot, store.set]
+    }
+
+    function LoginOverlay(ctx, store) {
       return function LoginOverlayComponent() {
         const t = useT(ctx)
-        const [state, setState] = useHostState()
+        const [state, setState] = useHostState(store)
         const [dismissed, setDismissed] = React.useState(false)
         const [username, setUsername] = React.useState('')
         const [password, setPassword] = React.useState('')
         const [busy, setBusy] = React.useState(false)
         const [error, setError] = React.useState('')
         const previousNeeds = React.useRef(false)
+        // Dismissing must not leave the typed password in component state.
+        const dismiss = () => { setDismissed(true); setPassword('') }
         React.useEffect(() => {
           const needs = Boolean(state?.needsLogin)
           if (needs && !previousNeeds.current) {
@@ -250,17 +288,24 @@ window.__ModuleLoader__.load({
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ username, password }),
+              // The host chains login, balance and check-in calls, so give it
+              // time, but never leave the form frozen on "Signing in…" forever.
+              signal: AbortSignal.timeout(120000),
             })
             if (result?.state) setState(result.state)
             if (!result?.ok) {
               setError(result?.error || t('loginFailed'))
+              setPassword('')
+              setDismissed(false)
               return
             }
             setPassword('')
             setDismissed(false)
             notifyStateRefresh()
           } catch (err) {
-            setError(String(err?.message || err))
+            setPassword('')
+            setDismissed(false)
+            setError(err?.name === 'TimeoutError' ? t('requestTimeout') : String(err?.message || err))
           } finally {
             setBusy(false)
           }
@@ -275,7 +320,7 @@ window.__ModuleLoader__.load({
         }, h('form', { onSubmit: submit, style: cardStyle },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 } },
             h('h2', { style: { margin: 0, fontSize: 18 } }, t('title')),
-            h('button', { type: 'button', onClick: () => setDismissed(true), style: linkButtonStyle, 'aria-label': t('later') }, '×')),
+            h('button', { type: 'button', disabled: busy, onClick: dismiss, style: linkButtonStyle, 'aria-label': t('later') }, '×')),
           h('p', { style: { margin: 0, fontSize: 12, lineHeight: 1.55, color: 'var(--dsw-alias-label-secondary, #666)' } }, t('loginHint')),
           h('label', { style: fieldStyle },
             h('span', null, t('username')),
@@ -292,15 +337,15 @@ window.__ModuleLoader__.load({
             })),
           error ? h('div', { role: 'alert', style: errorStyle }, error) : null,
           h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 2 } },
-            h('button', { type: 'button', disabled: busy, onClick: () => setDismissed(true), style: secondaryButtonStyle }, t('later')),
+            h('button', { type: 'button', disabled: busy, onClick: dismiss, style: secondaryButtonStyle }, t('later')),
             h('button', { type: 'submit', disabled: busy, style: primaryButtonStyle }, busy ? t('loggingIn') : t('login')))))
       }
     }
 
-    function BalanceBar(ctx) {
+    function BalanceBar(ctx, store) {
       return function BalanceBarComponent() {
         const t = useT(ctx)
-        const [state, setState] = useHostState()
+        const [state, setState] = useHostState(store)
         const [busy, setBusy] = React.useState(false)
         if (!state) return null
         const balance = state.balance || {}
@@ -309,7 +354,7 @@ window.__ModuleLoader__.load({
           if (busy) return
           setBusy(true)
           try {
-            const result = await fetchJson('refresh', { method: 'POST' })
+            const result = await fetchJson('refresh', { method: 'POST', signal: AbortSignal.timeout(120000) })
             if (result?.state) setState(result.state)
           } catch { /* polling will refresh */ }
           finally { setBusy(false) }
@@ -325,8 +370,8 @@ window.__ModuleLoader__.load({
             }),
             h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 190 } },
               state.authenticated ? t('accountLabel') + String(state.username || '-') : state.needsLogin ? t('loginRequired') : t('offline'))),
-          h('span', null, t('advancedBalance') + '：', h('strong', { style: { fontWeight: 600 } }, formatNumber(balance.model4Count))),
-          h('span', null, t('imageBalance') + '：', h('strong', { style: { fontWeight: 600 } }, formatNumber(balance.drawMjCount))),
+          h('span', null, t('advancedBalance') + t('colon'), h('strong', { style: { fontWeight: 600 } }, formatNumber(balance.model4Count))),
+          h('span', null, t('imageBalance') + t('colon'), h('strong', { style: { fontWeight: 600 } }, formatNumber(balance.drawMjCount))),
           state.checkIn ? h('span', {
             title: state.checkIn.error || state.checkIn.message || '',
             style: { color: state.checkIn.signed ? 'var(--dsw-alias-label-secondary, #666)' : 'var(--dsw-alias-label-warning, #b45309)' },
@@ -337,10 +382,10 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function AccountSettings(ctx) {
+    function AccountSettings(ctx, store) {
       return function AccountSettingsComponent() {
         const t = useT(ctx)
-        const [state, setState] = useHostState()
+        const [state, setState] = useHostState(store)
         const [username, setUsername] = React.useState('')
         const [password, setPassword] = React.useState('')
         const [busy, setBusy] = React.useState(false)
@@ -358,12 +403,14 @@ window.__ModuleLoader__.load({
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ username, password }),
+              signal: AbortSignal.timeout(120000),
             })
             if (result?.state) setState(result.state)
-            if (!result?.ok) setError(result?.error || t('loginFailed'))
+            if (!result?.ok) { setError(result?.error || t('loginFailed')); setPassword('') }
             else { setPassword(''); notifyStateRefresh() }
           } catch (err) {
-            setError(String(err?.message || err))
+            setPassword('')
+            setError(err?.name === 'TimeoutError' ? t('requestTimeout') : String(err?.message || err))
           } finally {
             setBusy(false)
           }
@@ -373,18 +420,18 @@ window.__ModuleLoader__.load({
           setBusy(true)
           setError('')
           try {
-            const result = await fetchJson('refresh', { method: 'POST' })
+            const result = await fetchJson('refresh', { method: 'POST', signal: AbortSignal.timeout(120000) })
             if (result?.state) setState(result.state)
             if (result?.ok === false) setError(result?.error || t('checkInFailed'))
             else notifyStateRefresh()
           } catch (err) {
-            setError(String(err?.message || err))
+            setError(err?.name === 'TimeoutError' ? t('requestTimeout') : String(err?.message || err))
           } finally {
             setBusy(false)
           }
         }
         const balance = state?.balance || {}
-        const status = !state ? t('loggingIn') : state.authenticated ? (state.offline ? t('offline') : t('accountLabel') + String(state.username || '-')) : state.needsLogin ? t('loginRequired') : t('offline')
+        const status = !state ? t('loading') : state.authenticated ? (state.offline ? t('offline') : t('accountLabel') + String(state.username || '-')) : state.needsLogin ? t('loginRequired') : t('offline')
         const checkin = state?.checkIn
         return h('section', { style: { display: 'grid', gap: 16, padding: 20, color: 'var(--dsw-alias-label-primary, inherit)', maxWidth: 720 } },
           h('h2', { style: { margin: 0, fontSize: 18 } }, t('settingsTitle')),
@@ -394,15 +441,15 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'grid', gap: 6 } },
             h('div', { style: { fontSize: 12, fontWeight: 600, opacity: 0.75 } }, t('balanceSection')),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 20px', fontSize: 13 } },
-              h('span', null, t('advancedBalance') + '：', h('strong', null, formatNumber(balance.model4Count))),
-              h('span', null, t('imageBalance') + '：', h('strong', null, formatNumber(balance.drawMjCount))),
-              h('span', null, t('normalBalance') + '：', h('strong', null, formatNumber(balance.model3Count))),
-              state?.lastBalanceAt ? h('span', { style: { opacity: 0.65 } }, t('lastUpdated') + '：' + formatTime(state.lastBalanceAt)) : null)),
+              h('span', null, t('advancedBalance') + t('colon'), h('strong', null, formatNumber(balance.model4Count))),
+              h('span', null, t('imageBalance') + t('colon'), h('strong', null, formatNumber(balance.drawMjCount))),
+              h('span', null, t('normalBalance') + t('colon'), h('strong', null, formatNumber(balance.model3Count))),
+              state?.lastBalanceAt ? h('span', { style: { opacity: 0.65 } }, t('lastUpdated') + t('colon') + formatTime(state.lastBalanceAt)) : null)),
           h('div', { style: { display: 'grid', gap: 6 } },
             h('div', { style: { fontSize: 12, fontWeight: 600, opacity: 0.75 } }, t('checkInSection')),
             h('div', { style: { fontSize: 13, overflowWrap: 'anywhere' } },
               checkin?.date ? checkin.date + ' · ' : '',
-              checkin?.signed ? t('checkedIn') : checkin?.error ? t('checkInFailed') + '：' + checkin.error : t('notCheckedIn'))),
+              checkin?.signed ? t('checkedIn') : checkin?.error ? t('checkInFailed') + t('colon') + checkin.error : t('notCheckedIn'))),
           h('form', { onSubmit: submit, style: { display: 'grid', gap: 8, maxWidth: 360 } },
             h('div', { style: { fontSize: 12, fontWeight: 600, opacity: 0.75 } }, t('switchAccount')),
             h('label', { style: fieldStyle }, h('span', null, t('username')),
@@ -421,12 +468,22 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, dictionaries))
-        const Login = LoginOverlay(ctx)
-        const Bar = BalanceBar(ctx)
-        const Settings = AccountSettings(ctx)
-        ctx.slots.inject('shell.bottom', () => ctx.slots.register({ name: 'shell.bottom' }, Bar))
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'julianwl-login', order: 80 }, Login))
-        ctx.slots.inject('settings.section', () => ctx.slots.register({
+        const store = createHostStateStore()
+        const Login = LoginOverlay(ctx, store)
+        const Bar = BalanceBar(ctx, store)
+        const Settings = AccountSettings(ctx, store)
+        // Each registration is isolated. shell.bottom is a single-occupancy slot
+        // and a second registration at the same priority throws; ctx.slots.inject
+        // rethrows that synchronously, which used to abort apply() before the
+        // login overlay and the settings section were registered. A distinct
+        // priority avoids the clash without shadowing the existing occupant.
+        const inject = (slot, register) => {
+          try { ctx.slots.inject(slot, register) }
+          catch (error) { ctx.logger?.warn?.(`[llm-julianwl] failed to register ${slot}: ${error?.message ?? error}`) }
+        }
+        inject('shell.bottom', () => ctx.slots.register({ name: 'shell.bottom', priority: 10 }, Bar))
+        inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'julianwl-login', order: 80 }, Login))
+        inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'julianwl-account', order: 62,
           label: () => ctx.locale.bind(NS)('settingsTitle'),
         }, Settings))
